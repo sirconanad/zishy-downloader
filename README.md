@@ -2,13 +2,13 @@
 
 Python downloader for paid Zishy (https://www.zishy.com) galleries.
 
-Downloads the gallery zip from `https://www.zishy.com/galzip/NUMBER`, saves the
-album page and its description, extracts the photos into a dated folder, and
-downloads the bonus video when present.
+Downloads the gallery zip from `/albums/SLUG/download`, saves the album page and
+its description, extracts the photos into a dated folder, and downloads the
+bonus video when present.
 
-Works against Zishy's current Cloud frontend (Akamai Connected Cloud) by
-impersonating a real browser TLS/HTTP2 fingerprint, and logs in fresh with your
-account instead of relying on stale cookie files.
+Works against Zishy's current Cloud frontend (Akamai Connected Cloud) and its
+redesigned gallery layout by impersonating a real browser TLS/HTTP2 fingerprint,
+and logs in fresh with your account instead of relying on stale cookie files.
 
 ## Requirements
 
@@ -40,16 +40,22 @@ line.
 
 ## Usage
 
-By gallery number (downloads the zip first):
+By gallery number (resolves the album slug automatically):
 
 ```bash
 ./zishy.py 2804
 ```
 
+By gallery slug:
+
+```bash
+./zishy.py 2804-marie-gaudin-texas-tittlemouse-1
+```
+
 From an already-downloaded zip file:
 
 ```bash
-./zishy.py ./<account-id>2804-marie-gaudin-texas-tittlemouse-1.zip
+./zishy.py ./2804-marie-gaudin-texas-tittlemouse-1.zip
 ```
 
 ### Options
@@ -75,6 +81,5 @@ For gallery `2804`, the script produces:
 If the gallery has a bonus video, it is saved as `<album-id>-<basename>.mp4`
 (for example `2800-jamila_sedano_pastel.mp4`).
 
-The account-id prefix on downloaded zip files is stripped automatically. The
-session is saved to the cookie file and reused; if the session expires, the
+The session is saved to the cookie file and reused; if the session expires, the
 script logs in again automatically.

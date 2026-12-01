@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """
 Zishy Downloader (Python)
-Downloads an album zip from https://www.zishy.com/galzip/NUMBER,
-saves the gallery page HTML + description, extracts the zip into
-'<ID> <Title> (<YYYY-MM-DD>)', and downloads the bonus video(s).
+Downloads a gallery (zip + page + description + bonus video) from
+https://www.zishy.com in the current site layout: galleries are addressed
+by slug (/albums/SLUG), the zip lives at /albums/SLUG/download and videos at
+/videos/ID/*. Photos are extracted into '<ID> <Title> (<YYYY-MM-DD>)'.
+
 Requires a paid subscription (logs in with ZISHY_EMAIL / ZISHY_PASSWORD).
 
 Usage:
     ./zishy.py 2804
-    ./zishy.py /path/to/<account-id>2804-marie-gaudin-texas-tittlemouse-1.zip
+    ./zishy.py 2807-jupiter-stassy-so-much-white
+    ./zishy.py /path/to/2804-marie-gaudin-texas-tittlemouse-1.zip
 """
 
 import argparse
@@ -35,6 +38,7 @@ DEFAULT_DIR = SCRIPT_DIR
 DEFAULT_COOKIE = os.path.join(SCRIPT_DIR, ".zishy_cookies.txt")
 
 VIDEO_RE = re.compile(r"\.(mp4|mov|webm|m4v)(\?[^\s\"'>]*)?$", re.I)
+LOGIN_RE = re.compile(r"^/session(/|$)")
 
 
 def _load_dotenv(path: str) -> dict:
@@ -60,12 +64,11 @@ class ZishyError(Exception):
 
 class Zishy:
     def __init__(self, session_cookie: str, download_dir: str):
-        self.session = crequests.Session(impersonate="chrome", timeout=60)
+        self.session = crequests.Session(impersonate="chrome", timeout=120)
         self.session.headers.update({"User-Agent": USER_AGENT,
                                      "Accept-Language": "en-US,en;q=0.9"})
         self.download_dir = Path(download_dir)
         self.download_dir.mkdir(parents=True, exist_ok=True)
-        self.user_id = None
         if session_cookie and Path(session_cookie).exists():
             self._load_cookie_file(session_cookie)
 
@@ -80,17 +83,8 @@ class Zishy:
                     continue
                 domain, _include, _path, _secure, _expires, name, value = parts[:7]
                 self.session.cookies.set(name, value, domain=domain, path=_path)
-            self._derive_user_id()
         except OSError:
             pass
-
-    def _derive_user_id(self):
-        cred = (self.session.cookies.get("zishy_credentials_v2", domain="www.zishy.com")
-                or self.session.cookies.get("user_credentials", domain="www.zishy.com"))
-        if cred:
-            m = re.search(r"::(\d+)\s*$", unquote(cred))
-            if m:
-                self.user_id = m.group(1)
 
     def save_cookie_file(self, path: str):
         Path(os.path.dirname(path)).mkdir(parents=True, exist_ok=True)
@@ -104,55 +98,62 @@ class Zishy:
         Path(path).write_text("\n".join(lines) + "\n")
 
     def login(self, email: str, password: str):
-        login_page = self.session.get(f"{BASE}/login")
+        login_page = self.session.get(f"{BASE}/session/new")
         login_page.raise_for_status()
         soup = BeautifulSoup(login_page.text, "lxml")
-        token = soup.find("meta", attrs={"name": "csrf-token"})
+        token = soup.find("input", attrs={"name": "authenticity_token"})
         if not token:
             raise ZishyError("could not find login form")
         resp = self.session.post(
-            f"{BASE}/authenticate",
+            f"{BASE}/session",
             data={
-                "utf8": "\u2713",
-                "authenticity_token": token["content"],
-                "user_session[email]": email,
-                "user_session[password]": password,
-                "commit": "Sign In",
+                "authenticity_token": token.get("value", ""),
+                "email_address": email,
+                "password": password,
+                "commit": "Sign in",
             },
             allow_redirects=True,
         )
         final_path = resp.url.split("?")[0]
-        if final_path.rstrip("/").endswith("/login") or "Sign In" in resp.text[:2000]:
+        if LOGIN_RE.search(final_path) or "email_address" in resp.text[:2000]:
             raise ZishyError("login failed: check ZISHY_EMAIL / ZISHY_PASSWORD")
-        self._derive_user_id()
-        if not self.user_id:
-            raise ZishyError("login succeeded but no user id found in cookies")
 
     def ensure_logged_in(self, email: str, password: str):
-        probe = self.session.get(f"{BASE}/galzip/0", allow_redirects=False)
-        if probe.status_code in (301, 302) and "/login" in probe.headers.get("Location", ""):
+        probe = self.session.get(f"{BASE}/albums/not-a-real-album/download",
+                                 allow_redirects=False)
+        loc = probe.headers.get("Location", "")
+        if probe.status_code in (301, 302) and "/session" in loc:
             print("* session expired or missing - logging in")
             self.login(email, password)
 
-    def _strip_user_prefix(self, name: str) -> str:
-        if self.user_id and name.startswith(self.user_id):
-            name = name[len(self.user_id):]
-        return name
+    def resolve_slug(self, gallery: str) -> str:
+        target = int(gallery)
+        page = 1
+        while page <= 200:
+            resp = self.session.get(f"{BASE}/albums",
+                                    params={"direction": "desc", "page": page})
+            resp.raise_for_status()
+            seen = {}
+            for m in re.finditer(r'href="/albums/(\d+)-([^"]*?)"', resp.text):
+                seen[int(m.group(1))] = f"{m.group(1)}-{m.group(2)}"
+            if not seen:
+                break
+            if target in seen:
+                return seen[target]
+            if max(seen) < target:
+                break
+            page += 1
+        raise ZishyError(f"gallery {gallery} not found in album listing")
 
-    def download_zip(self, gallery: str) -> str:
-        print(f"* downloading zip for gallery {gallery}")
-        resp = self.session.get(f"{BASE}/galzip/{gallery}", stream=True,
-                                headers={"Referer": f"{BASE}/albums"})
+    def download_zip(self, slug: str) -> str:
+        print(f"* downloading zip for {slug}")
+        resp = self.session.get(f"{BASE}/albums/{slug}/download",
+                                headers={"Referer": f"{BASE}/albums/{slug}"},
+                                stream=True)
         resp.raise_for_status()
-        if resp.status_code in (301, 302) or "/login" in resp.url:
+        if "/session" in resp.url:
             raise ZishyError("zip download requires login")
-        cd = resp.headers.get("Content-Disposition", "")
-        m = re.search(r'filename\*?=(?:"([^"]+)"|([^;]+))', cd)
-        remote_name = m.group(1) or m.group(2) if m else f"{gallery}.zip"
-        remote_name = os.path.basename(unquote(remote_name.strip()))
-        album = self._strip_user_prefix(Path(remote_name).with_suffix("").name)
-        if not album:
-            album = gallery
+        album = slug
         dest = self.download_dir / f"{album}.zip"
         tmp = dest.with_suffix(".zip.part")
         with open(tmp, "wb") as fh:
@@ -166,9 +167,8 @@ class Zishy:
         path = Path(zip_path)
         if not path.exists():
             raise ZishyError(f"zip not found: {zip_path}")
-        album = self._strip_user_prefix(path.with_suffix("").name)
-        if not album:
-            album = path.stem
+        stem = path.with_suffix("").name
+        album = re.sub(r"-\d{3,}$", "", stem) or stem
         dest = self.download_dir / f"{album}.zip"
         if path.absolute() != dest.absolute():
             if dest.exists():
@@ -179,7 +179,8 @@ class Zishy:
 
     def fetch_album_page(self, album: str) -> str:
         print(f"* downloading album page {album}")
-        resp = self.session.get(f"{BASE}/albums/{album}", headers={"Referer": f"{BASE}/"})
+        resp = self.session.get(f"{BASE}/albums/{album}",
+                                headers={"Referer": f"{BASE}/"})
         resp.raise_for_status()
         path = self.download_dir / f"{album}.html"
         path.write_text(resp.text, encoding="utf-8")
@@ -192,32 +193,30 @@ class Zishy:
         if h1:
             title = h1.get_text(strip=True)
         if not title:
-            for span in soup.find_all("span"):
-                style = (span.get("style") or "").lower()
-                if "font-weight:bold" in style and "font-size:40px" in style:
-                    title = span.get_text(strip=True)
-                    break
+            article = soup.find("article", class_="about-page")
+            if article:
+                title = article.get_text("\n", strip=True).splitlines()[0] if article.get_text(strip=True) else None
 
         raw_date = None
-        p_med = soup.find("p", class_="med")
-        if p_med:
-            m = re.search(r"([A-Z][a-z]{2})\s+(\d{1,2}),\s*(\d{4})", p_med.get_text())
+        time_el = soup.find("time", datetime=True)
+        if time_el:
+            m = re.match(r"(\d{4})-(\d{2})-(\d{2})", time_el["datetime"])
+            if m:
+                raw_date = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if not raw_date:
+            m = re.search(r"([A-Z][a-z]{2})\s+(\d{1,2}),\s*(\d{4})", soup.get_text())
             if m:
                 month = datetime.datetime.strptime(m.group(1), "%b").month
                 raw_date = datetime.date(int(m.group(3)), month, int(m.group(2)))
-        if not raw_date:
-            for span in soup.find_all("span"):
-                style = (span.get("style") or "").lower()
-                if "font-size:20px" in style:
-                    m = re.search(r"([A-Z][a-z]{2})\s+(\d{1,2}),\s*(\d{4})",
-                                  span.get_text())
-                    if m:
-                        month = datetime.datetime.strptime(m.group(1), "%b").month
-                        raw_date = datetime.date(int(m.group(3)), month, int(m.group(2)))
-                    break
 
-        desc = soup.find("div", id="descrip")
-        description = desc.get_text("\n", strip=True) if desc else None
+        desc = soup.find("div", class_="album-description")
+        if not desc:
+            desc = soup.find("div", id="descrip")
+        description = None
+        if desc:
+            text = desc.get_text("\n", strip=True)
+            if text:
+                description = text
         return title, raw_date, description
 
     @staticmethod
@@ -246,7 +245,8 @@ class Zishy:
 
     def extract_zip(self, album: str, title, raw_date) -> str:
         zip_path = self.download_dir / f"{album}.zip"
-        folder_name = f"{album.split('-')[0] or ''} {html.unescape(title or album)}"
+        album_id = album.split("-")[0] if re.match(r"\d+-", album) else ""
+        folder_name = f"{album_id} {html.unescape(title or album)}".strip()
         if raw_date:
             folder_name += f" ({raw_date.isoformat()})"
         target = self.download_dir / folder_name
@@ -266,7 +266,7 @@ class Zishy:
         return os.path.basename(fallback)
 
     def download_videos(self, album: str, video_urls: list):
-        album_id = album.split("-")[0]
+        album_id = album.split("-")[0] if re.match(r"\d+-", album) else album
         for url in video_urls:
             print(f"* downloading video {url}")
             resp = self.session.get(url, headers={"Referer": f"{BASE}/albums/{album}"},
@@ -285,7 +285,7 @@ class Zishy:
 
 def main():
     ap = argparse.ArgumentParser(description="Zishy gallery downloader")
-    ap.add_argument("target", help="gallery number (e.g. 2804) or path to an existing zip")
+    ap.add_argument("target", help="gallery number (e.g. 2804), slug (2807-...) or path to an existing zip")
     ap.add_argument("--email", default=os.environ.get("ZISHY_EMAIL") or DOTENV.get("ZISHY_EMAIL"),
                     help="zishy account email (default: $ZISHY_EMAIL or .env)")
     ap.add_argument("--password", default=os.environ.get("ZISHY_PASSWORD") or DOTENV.get("ZISHY_PASSWORD"),
@@ -311,10 +311,20 @@ def main():
     z.save_cookie_file(args.cookies)
 
     target = args.target
-    if Path(target).exists() and zipfile.is_zipfile(target):
+    is_zip = Path(target).exists() and zipfile.is_zipfile(target)
+    if is_zip:
         album = z.process_zip(target)
+    elif re.fullmatch(r"\d+", target):
+        album = z.resolve_slug(target)
+    elif re.match(r"\d+-", target):
+        album = target
     else:
-        album = z.download_zip(target)
+        print(f"error: cannot interpret target {target!r} (use a gallery number, slug, or zip path)",
+              file=sys.stderr)
+        sys.exit(2)
+
+    if not is_zip:
+        z.download_zip(album)
 
     content = z.fetch_album_page(album)
     soup = BeautifulSoup(content, "lxml")
