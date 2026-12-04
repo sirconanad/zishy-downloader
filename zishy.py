@@ -39,6 +39,8 @@ DEFAULT_COOKIE = os.path.join(SCRIPT_DIR, ".zishy_cookies.txt")
 
 VIDEO_RE = re.compile(r"\.(mp4|mov|webm|m4v)(\?[^\s\"'>]*)?$", re.I)
 LOGIN_RE = re.compile(r"^/session(/|$)")
+LAST_NUMBERED = 2807
+CUSTOM_NUMBERS_FILE = os.path.join(SCRIPT_DIR, "custom-gallery-numbers.txt")
 
 
 def _load_dotenv(path: str) -> dict:
@@ -153,7 +155,7 @@ class Zishy:
         resp.raise_for_status()
         if "/session" in resp.url:
             raise ZishyError("zip download requires login")
-        album = slug
+        album = self.local_name(slug)
         dest = self.download_dir / f"{album}.zip"
         tmp = dest.with_suffix(".zip.part")
         with open(tmp, "wb") as fh:
@@ -168,7 +170,8 @@ class Zishy:
         if not path.exists():
             raise ZishyError(f"zip not found: {zip_path}")
         stem = path.with_suffix("").name
-        album = re.sub(r"-\d{3,}$", "", stem) or stem
+        stem = re.sub(r"-\d{3,}$", "", stem) or stem
+        album = self.local_name(self.site_slug(stem))
         dest = self.download_dir / f"{album}.zip"
         if path.absolute() != dest.absolute():
             if dest.exists():
@@ -178,8 +181,9 @@ class Zishy:
         return album
 
     def fetch_album_page(self, album: str) -> str:
-        print(f"* downloading album page {album}")
-        resp = self.session.get(f"{BASE}/albums/{album}",
+        slug = self.site_slug(album)
+        print(f"* downloading album page {slug}")
+        resp = self.session.get(f"{BASE}/albums/{slug}",
                                 headers={"Referer": f"{BASE}/"})
         resp.raise_for_status()
         path = self.download_dir / f"{album}.html"
@@ -248,6 +252,52 @@ class Zishy:
         m = re.match(r"(\d+)-", album)
         return m.group(1) if m else ""
 
+    def _load_custom_numbers(self) -> dict:
+        result = {}
+        try:
+            for line in Path(CUSTOM_NUMBERS_FILE).read_text(errors="replace").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split()
+                if len(parts) >= 2 and parts[0].isdigit():
+                    result[parts[1]] = int(parts[0])
+        except OSError:
+            pass
+        return result
+
+    def _save_custom_numbers(self, mapping: dict):
+        rows = sorted(mapping.items(), key=lambda kv: kv[1])
+        lines = ["# Locally assigned numbers for galleries without an official number."]
+        lines += [f"{num}\t{slug}" for slug, num in rows]
+        Path(CUSTOM_NUMBERS_FILE).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def local_name(self, slug: str) -> str:
+        """Convert a site slug into the on-disk name (zero-padded or custom-numbered)."""
+        m = re.match(r"^(\d+)-(.+)$", slug)
+        if m:
+            return f"{int(m.group(1)):04d}-{m.group(2)}"
+        custom = self._load_custom_numbers()
+        if slug not in custom:
+            num = max([LAST_NUMBERED] + list(custom.values())) + 1
+            custom[slug] = num
+            self._save_custom_numbers(custom)
+            print(f"* assigned local gallery number {num:04d} to {slug}")
+        return f"{custom[slug]:04d}-{slug}"
+
+    def site_slug(self, name: str) -> str:
+        """Convert an on-disk name back into the site's URL slug."""
+        m = re.match(r"^(\d+)-(.+)$", name)
+        if not m:
+            return name
+        num = int(m.group(1))
+        if num > LAST_NUMBERED:
+            custom = self._load_custom_numbers()
+            reverse = {v: k for k, v in custom.items()}
+            if num in reverse:
+                return reverse[num]
+        return f"{num}-{m.group(2)}"
+
     def extract_zip(self, album: str, title, raw_date) -> str:
         zip_path = self.download_dir / f"{album}.zip"
         album_id = self._album_id(album)
@@ -273,9 +323,10 @@ class Zishy:
 
     def download_videos(self, album: str, video_urls: list):
         album_id = self._album_id(album) or album
+        slug = self.site_slug(album)
         for url in video_urls:
             print(f"* downloading video {url}")
-            resp = self.session.get(url, headers={"Referer": f"{BASE}/albums/{album}"},
+            resp = self.session.get(url, headers={"Referer": f"{BASE}/albums/{slug}"},
                                     stream=True, allow_redirects=True)
             resp.raise_for_status()
             basename = self._filename_from_response(resp, url.split("?")[0])
@@ -327,12 +378,12 @@ def main():
     if is_zip:
         album = z.process_zip(target)
     elif re.fullmatch(r"\d+", target):
-        album = z.resolve_slug(target)
+        album = z.local_name(z.resolve_slug(target))
     else:
-        album = target
+        album = z.local_name(target)
 
     if not is_zip:
-        z.download_zip(album)
+        z.download_zip(z.site_slug(album))
 
     content = z.fetch_album_page(album)
     soup = BeautifulSoup(content, "lxml")

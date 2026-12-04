@@ -87,5 +87,28 @@ For gallery `2804`, the script produces:
 If the gallery has a bonus video, it is saved as `<album-id>-<basename>.mp4`
 (for example `2800-jamila_sedano_pastel.mp4`).
 
+## Gallery numbering
+
+Numbered galleries are zero-padded to four digits so that zips, extracted
+directories, and videos sort correctly (for example gallery `838` is stored as
+`0838-carmen-callaway-we-love-stuff.zip` and `0838 Carmen Callaway We Love Stuff
+(2016-02-02)/`).
+
+Newer galleries sometimes have no official number (for example
+`jody-naitos-fancy-freest-1`). Those receive a locally assigned number starting
+at `2808`, tracked in `custom-gallery-numbers.txt` (which is committed and
+maintainable):
+
+```bash
+# custom-gallery-numbers.txt
+# Locally assigned numbers for galleries without an official number.
+2808    jody-naitos-fancy-freest-1
+```
+
+So `./zishy.py jody-naitos-fancy-freest-1` produces
+`2808-jody-naitos-fancy-freest-1.zip`, `2808-jody-naitos-fancy-freest-1.txt`,
+and `2808 Jody Naitos The Fancy Freest 1 (2026-12-02)/`. The site's unpadded
+slug is always used for URLs; padding/custom numbers only affect local files.
+
 The session is saved to the cookie file and reused; if the session expires, the
 script logs in again automatically.
