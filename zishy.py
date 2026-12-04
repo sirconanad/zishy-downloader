@@ -243,10 +243,16 @@ class Zishy:
         if description:
             (self.download_dir / f"{album}.txt").write_text(description + "\n", encoding="utf-8")
 
+    @staticmethod
+    def _album_id(album: str) -> str:
+        m = re.match(r"(\d+)-", album)
+        return m.group(1) if m else ""
+
     def extract_zip(self, album: str, title, raw_date) -> str:
         zip_path = self.download_dir / f"{album}.zip"
-        album_id = album.split("-")[0] if re.match(r"\d+-", album) else ""
-        folder_name = f"{album_id} {html.unescape(title or album)}".strip()
+        album_id = self._album_id(album)
+        prefix = f"{album_id} " if album_id else ""
+        folder_name = f"{prefix}{html.unescape(title or album)}".strip()
         if raw_date:
             folder_name += f" ({raw_date.isoformat()})"
         target = self.download_dir / folder_name
@@ -266,7 +272,7 @@ class Zishy:
         return os.path.basename(fallback)
 
     def download_videos(self, album: str, video_urls: list):
-        album_id = album.split("-")[0] if re.match(r"\d+-", album) else album
+        album_id = self._album_id(album) or album
         for url in video_urls:
             print(f"* downloading video {url}")
             resp = self.session.get(url, headers={"Referer": f"{BASE}/albums/{album}"},
@@ -285,7 +291,9 @@ class Zishy:
 
 def main():
     ap = argparse.ArgumentParser(description="Zishy gallery downloader")
-    ap.add_argument("target", help="gallery number (e.g. 2804), slug (2807-...) or path to an existing zip")
+    ap.add_argument("target", nargs="?",
+                    help="gallery number (e.g. 2804), slug/name (e.g. jody-naitos-fancy-freest-1) or path to an existing zip")
+    ap.add_argument("--gallery", help="gallery number (e.g. 2804) or slug/name (e.g. jody-naitos-fancy-freest-1)")
     ap.add_argument("--email", default=os.environ.get("ZISHY_EMAIL") or DOTENV.get("ZISHY_EMAIL"),
                     help="zishy account email (default: $ZISHY_EMAIL or .env)")
     ap.add_argument("--password", default=os.environ.get("ZISHY_PASSWORD") or DOTENV.get("ZISHY_PASSWORD"),
@@ -302,6 +310,11 @@ def main():
               file=sys.stderr)
         sys.exit(2)
 
+    target = args.gallery or args.target
+    if not target:
+        print("provide a gallery (positional or --gallery NUMBER/NAME)", file=sys.stderr)
+        sys.exit(2)
+
     z = Zishy(args.cookies, args.output_dir)
     try:
         z.ensure_logged_in(args.email, args.password)
@@ -310,18 +323,13 @@ def main():
         sys.exit(1)
     z.save_cookie_file(args.cookies)
 
-    target = args.target
     is_zip = Path(target).exists() and zipfile.is_zipfile(target)
     if is_zip:
         album = z.process_zip(target)
     elif re.fullmatch(r"\d+", target):
         album = z.resolve_slug(target)
-    elif re.match(r"\d+-", target):
-        album = target
     else:
-        print(f"error: cannot interpret target {target!r} (use a gallery number, slug, or zip path)",
-              file=sys.stderr)
-        sys.exit(2)
+        album = target
 
     if not is_zip:
         z.download_zip(album)

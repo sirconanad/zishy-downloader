@@ -40,16 +40,21 @@ line.
 
 ## Usage
 
+The gallery can be given as a positional argument or with `--gallery`. It may
+be a gallery **number**, a **slug/name**, or a path to an existing zip.
+
 By gallery number (resolves the album slug automatically):
 
 ```bash
 ./zishy.py 2804
 ```
 
-By gallery slug:
+By gallery slug or name:
 
 ```bash
 ./zishy.py 2804-marie-gaudin-texas-tittlemouse-1
+./zishy.py jody-naitos-fancy-freest-1
+./zishy.py --gallery jody-naitos-fancy-freest-1
 ```
 
 From an already-downloaded zip file:
@@ -62,6 +67,7 @@ From an already-downloaded zip file:
 
 | Option | Description |
 | ------ | ----------- |
+| `--gallery` | Gallery number, slug/name (alternative to the positional argument) |
 | `--email` / `--password` | Override credentials (default: `$ZISHY_EMAIL` / `$ZISHY_PASSWORD` or `.env`) |
 | `--output_dir DIR` | Download directory (default: script directory) |
 | `--cookies FILE` | Cookie file path (default: `.zishy_cookies.txt` next to the script) |
